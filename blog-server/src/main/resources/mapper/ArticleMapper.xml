@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.blog.mapper.ArticleMapper">
+
+    <!-- 列表视图映射：tags 列是 JSON，交给 JacksonTypeHandler 反序列化为 List<String> -->
+    <resultMap id="listVOMap" type="com.example.blog.dto.response.ArticleListVO">
+        <id column="id" property="id"/>
+        <result column="title" property="title"/>
+        <result column="summary" property="summary"/>
+        <result column="cover" property="cover"/>
+        <result column="category" property="category"/>
+        <result column="tags" property="tags"
+                javaType="java.util.List"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="views" property="views"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="author_name" property="authorName"/>
+        <result column="username" property="username"/>
+        <result column="status" property="status"/>
+    </resultMap>
+
+    <!-- 详情视图映射 -->
+    <resultMap id="detailVOMap" type="com.example.blog.dto.response.ArticleDetailVO">
+        <id column="id" property="id"/>
+        <result column="author_id" property="authorId"/>
+        <result column="title" property="title"/>
+        <result column="content" property="content"/>
+        <result column="cover" property="cover"/>
+        <result column="category" property="category"/>
+        <result column="tags" property="tags"
+                javaType="java.util.List"
+                typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="status" property="status"/>
+        <result column="views" property="views"/>
+        <result column="created_at" property="createdAt"/>
+        <result column="updated_at" property="updatedAt"/>
+        <result column="author_name" property="authorName"/>
+        <result column="username" property="username"/>
+        <result column="author_avatar" property="authorAvatar"/>
+    </resultMap>
+
+    <!-- 公开列表 / 计数共用的过滤条件：全部参数 #{} 占位，禁止 ${} -->
+    <sql id="publishedWhere">
+        WHERE a.status = 'published'
+          AND a.deleted_at IS NULL
+        <if test="category != null">
+            AND a.category = #{category}
+        </if>
+        <if test="keyword != null">
+            AND MATCH(a.title, a.content) AGAINST(#{keyword} IN BOOLEAN MODE)
+        </if>
+    </sql>
+
+    <!-- 浏览量原子自增：禁止「先 select 再 set」；软删除文章不计 -->
+    <update id="incrViews">
+        UPDATE articles
+        SET views = views + 1
+        WHERE id = #{id}
+          AND deleted_at IS NULL
+    </update>
+
+    <!-- 公开列表：不查完整 content，只截 200 字摘要；排序固定 created_at DESC -->
+    <select id="selectPublishedList" resultMap="listVOMap">
+        SELECT a.id, a.title, a.cover, a.category, a.tags, a.views, a.created_at,
+               LEFT(a.content, 200) AS summary, a.status,
+               COALESCE(NULLIF(u.nickname, ''), u.username) AS author_name,
+               u.username
+        FROM articles a
+        JOIN users u ON u.id = a.author_id
+        <include refid="publishedWhere"/>
+        ORDER BY a.created_at DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="countPublished" resultType="long">
+        SELECT COUNT(*)
+        FROM articles a
+        <include refid="publishedWhere"/>
+    </select>
+
+    <!-- 我的文章：含草稿，仅本人、未删除 -->
+    <select id="selectMineList" resultMap="listVOMap">
+        SELECT a.id, a.title, a.cover, a.category, a.tags, a.views, a.created_at,
+               LEFT(a.content, 200) AS summary, a.status,
+               COALESCE(NULLIF(u.nickname, ''), u.username) AS author_name,
+               u.username
+        FROM articles a
+        JOIN users u ON u.id = a.author_id
+        WHERE a.author_id = #{authorId}
+          AND a.deleted_at IS NULL
+        ORDER BY a.created_at DESC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <select id="countMine" resultType="long">
+        SELECT COUNT(*)
+        FROM articles
+        WHERE author_id = #{authorId}
+          AND deleted_at IS NULL
+    </select>
+
+    <!-- 个人中心统计：与我的文章列表同条件，保证统计与列表一致 -->
+    <select id="selectMineStats"
+            resultType="com.example.blog.dto.response.ArticleStatsVO">
+        SELECT COUNT(*) AS articleCount,
+               COALESCE(SUM(views), 0) AS totalViews
+        FROM articles
+        WHERE author_id = #{authorId}
+          AND deleted_at IS NULL
+    </select>
+
+    <!-- 详情：未删除才查得到；草稿是否可见由 Service 按当前用户判定 -->
+    <select id="selectDetailById" resultMap="detailVOMap">
+        SELECT a.id, a.author_id, a.title, a.content, a.cover, a.category, a.tags,
+               a.status, a.views, a.created_at, a.updated_at,
+               COALESCE(NULLIF(u.nickname, ''), u.username) AS author_name,
+               u.username, u.avatar AS author_avatar
+        FROM articles a
+        JOIN users u ON u.id = a.author_id
+        WHERE a.id = #{id}
+          AND a.deleted_at IS NULL
+    </select>
+
+    <!-- 编辑：权限（author_id）与软删除条件直接下推，影响行数 0 再由 Service 区分 404/403 -->
+    <update id="updateArticle">
+        UPDATE articles
+        SET title      = #{article.title},
+            content    = #{article.content},
+            cover      = #{article.cover},
+            category   = #{article.category},
+            tags       = #{article.tags},
+            status     = #{article.status},
+            updated_at = NOW()
+        WHERE id = #{article.id}
+          AND author_id = #{article.authorId}
+          AND deleted_at IS NULL
+    </update>
+
+    <!-- 软删除：只写 deleted_at -->
+    <update id="softDelete">
+        UPDATE articles
+        SET deleted_at = NOW()
+        WHERE id = #{id}
+          AND author_id = #{authorId}
+          AND deleted_at IS NULL
+    </update>
+
+    <!-- 分类去重：仅取已发布、未删除文章的非空分类 -->
+    <select id="selectCategories" resultType="string">
+        SELECT DISTINCT category
+        FROM articles
+        WHERE status = 'published'
+          AND deleted_at IS NULL
+          AND category IS NOT NULL
+          AND category &lt;&gt; ''
+        ORDER BY category
+    </select>
+
+</mapper>

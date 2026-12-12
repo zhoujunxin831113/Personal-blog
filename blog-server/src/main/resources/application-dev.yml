@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/blog?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
+    username: root
+    # 本地启动前需设置环境变量：BLOG_DB_PASSWORD
+    password: ${BLOG_DB_PASSWORD}
+
+logging:
+  level:
+    com.example.blog: debug
